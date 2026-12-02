@@ -1,6 +1,9 @@
-use std::io;
-use std::sync::mpsc::{self, SyncSender, Receiver, sync_channel};
 use crate::{ClipboardHandler, CallbackResult};
+use std::{
+    ffi::{c_ulong, c_void},
+    io,
+    sync::mpsc::{self, sync_channel, Receiver, SyncSender},
+};
 
 use objc::runtime::{Object, Class};
 use objc_id::Id;
@@ -8,18 +11,42 @@ use objc_id::Id;
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {}
 
+type PasteboardRef = *mut c_void;
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn PasteboardCreate(name: *const Object, board: *mut PasteboardRef) -> i32;
+    fn PasteboardSynchronize(board: PasteboardRef) -> u32;
+    fn PasteboardGetItemCount(board: PasteboardRef, count: *mut c_ulong) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(value: *const c_void);
+}
+
 fn pasteboard_is_empty(pasteboard: &Object) -> io::Result<bool> {
     use objc::{msg_send, rc::autoreleasepool, sel, sel_impl};
 
     autoreleasepool(|| unsafe {
-        let items: *mut Object = msg_send![pasteboard, pasteboardItems];
-        if items.is_null() {
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
-                "Unable to read pasteboard items",
-            ));
+        let name: *const Object = msg_send![pasteboard, name];
+        if name.is_null() {
+            return Err(io::Error::other("Unable to identify the pasteboard"));
         }
-        let count: usize = msg_send![items, count];
+        // AppKit can cache an empty item list for the entire change count.
+        // The owner can publish items after clearContents without advancing it.
+        let mut board = std::ptr::null_mut();
+        let status = PasteboardCreate(name, &mut board);
+        if status != 0 || board.is_null() {
+            return Err(io::Error::other(format!("PasteboardCreate failed ({status})")));
+        }
+        PasteboardSynchronize(board);
+        let mut count = 0;
+        let status = PasteboardGetItemCount(board, &mut count);
+        CFRelease(board);
+        if status != 0 {
+            return Err(io::Error::other(format!("PasteboardGetItemCount failed ({status})")));
+        }
         Ok(count == 0)
     })
 }
@@ -54,6 +81,50 @@ fn clearing_a_private_pasteboard_removes_its_custom_format() {
         let _: isize = msg_send![board, clearContents];
         assert!(pasteboard_is_empty(board).unwrap());
         let _: () = msg_send![board, releaseGlobally];
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn recheck_sees_a_file_published_in_the_same_change_count() {
+    use objc::{class, msg_send, rc::autoreleasepool, sel, sel_impl};
+    use objc_foundation::{INSData, INSString, NSData, NSString};
+    extern "C" {
+        fn PasteboardClear(board: PasteboardRef) -> i32;
+        fn PasteboardPutItemFlavor(
+            board: PasteboardRef,
+            item: *mut c_void,
+            format: *const c_void,
+            data: *const c_void,
+            flags: u32,
+        ) -> i32;
+    }
+    autoreleasepool(|| unsafe {
+        let board: *mut Object = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+        let board = board.as_ref().unwrap();
+        let name: *const Object = msg_send![board, name];
+        let mut writer = std::ptr::null_mut();
+        assert_eq!(PasteboardCreate(name, &mut writer), 0);
+        assert_eq!(PasteboardClear(writer), 0);
+        assert!(pasteboard_is_empty(board).unwrap());
+        let _: *mut Object = msg_send![board, types];
+        let generation: isize = msg_send![board, changeCount];
+        let format = NSString::from_str("public.file-url");
+        let data = NSData::with_bytes(b"file:///tmp/clipboard-test");
+        let status = PasteboardPutItemFlavor(
+            writer,
+            writer,
+            (&*format as *const NSString).cast(),
+            (&*data as *const NSData).cast(),
+            0,
+        );
+        assert_eq!(status, 0);
+        let empty = pasteboard_is_empty(board).unwrap();
+        let after: isize = msg_send![board, changeCount];
+        CFRelease(writer);
+        let _: () = msg_send![board, releaseGlobally];
+        assert_eq!(generation, after);
+        assert!(!empty);
     });
 }
 
