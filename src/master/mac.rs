@@ -8,6 +8,42 @@ use objc_id::Id;
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {}
 
+fn pasteboard_is_empty(pasteboard: &Object) -> io::Result<bool> {
+    use objc::{msg_send, rc::autoreleasepool, sel, sel_impl};
+
+    autoreleasepool(|| unsafe {
+        let items: *mut Object = msg_send![pasteboard, pasteboardItems];
+        if items.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "Unable to read pasteboard items",
+            ));
+        }
+        let count: usize = msg_send![items, count];
+        Ok(count == 0)
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn clearing_a_private_pasteboard_removes_its_custom_format() {
+    use objc::{class, msg_send, rc::autoreleasepool, runtime::YES, sel, sel_impl};
+    use objc_foundation::{INSString, NSString};
+
+    autoreleasepool(|| unsafe {
+        let board: *mut Object = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+        let board = board.as_ref().expect("create a private pasteboard");
+        let data = NSString::from_str("clipboard test");
+        let format = NSString::from_str("org.rustdesk.clipboard-test");
+        let written: objc::runtime::BOOL = msg_send![board, setString:&*data forType:&*format];
+        assert_eq!(written, YES);
+        assert!(!pasteboard_is_empty(board).unwrap());
+        let _: isize = msg_send![board, clearContents];
+        assert!(pasteboard_is_empty(board).unwrap());
+        let _: () = msg_send![board, releaseGlobally];
+    });
+}
+
 ///Shutdown channel
 ///
 ///On drop requests shutdown to gracefully close clipboard listener as soon as possible.
@@ -89,7 +125,12 @@ impl<H: ClipboardHandler> Master<H> {
 
             prev_count = count;
 
-            match self.handler.on_clipboard_change() {
+            let callback = match pasteboard_is_empty(&pasteboard) {
+                Ok(true) => self.handler.on_clipboard_cleared(),
+                Ok(false) => self.handler.on_clipboard_change(),
+                Err(error) => self.handler.on_clipboard_error(error),
+            };
+            match callback {
                 CallbackResult::Next => (),
                 CallbackResult::Stop => break,
                 CallbackResult::StopWithError(error) => {
