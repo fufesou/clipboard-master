@@ -170,7 +170,11 @@ impl<H: ClipboardHandler> Master<H> {
                             _ => self.handler.on_clipboard_change(),
                         };
                         match callback {
-                            CallbackResult::Next => break 'poll,
+                            // Re-subscribing here would discard selection changes already in the queue.
+                            CallbackResult::Next => match self.recv.lock().unwrap().try_recv() {
+                                Err(mpsc::TryRecvError::Empty) => continue 'poll,
+                                Ok(()) | Err(mpsc::TryRecvError::Disconnected) => break 'main,
+                            },
                             CallbackResult::Stop => break 'main,
                             CallbackResult::StopWithError(error) => {
                                 result = Err(error);
