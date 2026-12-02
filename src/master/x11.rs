@@ -165,7 +165,8 @@ impl<H: ClipboardHandler> Master<H> {
                             x11rb::protocol::Event::XfixesSelectionNotify(notify)
                                 if notify.selection == selection && notify.owner == x11rb::NONE =>
                             {
-                                self.handler.on_clipboard_cleared()
+                                let check: fn() -> io::Result<bool> = Self::x11_selection_is_empty;
+                                self.handler.on_clipboard_cleared(Arc::new(check))
                             }
                             _ => self.handler.on_clipboard_change(),
                         };
@@ -239,6 +240,16 @@ impl<H: ClipboardHandler> Master<H> {
         }
     }
 
+    fn x11_selection_is_empty() -> io::Result<bool> {
+        let clipboard = Self::x11_clipboard().as_ref()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let getter = &clipboard.getter;
+        let reply = getter.connection
+            .get_selection_owner(getter.atoms.clipboard).map_err(io::Error::other)?
+            .reply().map_err(io::Error::other)?;
+        Ok(reply.owner == x11rb::NONE)
+    }
+
     ///Gets one time initialized x11 clipboard.
     ///
     ///This is only available on linux
@@ -277,6 +288,7 @@ impl<H: ClipboardHandler> Master<H> {
         use super::wayland::{SelectionChange, WlClipboardListener};
         match WlClipboardListener::init(exit_flag.clone()) {
             Ok(listener) => {
+                let still_empty = listener.empty_check();
                 self.handler.on_clipboard_ready();
                 for context in listener.into_iter() {
                     if exit_flag.load(std::sync::atomic::Ordering::Relaxed) {
@@ -305,7 +317,7 @@ impl<H: ClipboardHandler> Master<H> {
                     let callback_result = match selection {
                         SelectionChange::Initial => self.handler.on_clipboard_initial_selection(),
                         SelectionChange::Changed => self.handler.on_clipboard_change(),
-                        SelectionChange::Cleared => self.handler.on_clipboard_cleared(),
+                        SelectionChange::Cleared => self.handler.on_clipboard_cleared(still_empty.clone()),
                     };
                     match callback_result {
                         CallbackResult::StopWithError(error) => {

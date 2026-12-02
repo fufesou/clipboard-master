@@ -47,6 +47,9 @@ use std::io;
 mod master;
 pub use master::{Master, Shutdown};
 
+///Checks whether the clipboard that emitted a clear notification is still empty.
+pub type ClipboardEmptyCheck = std::sync::Arc<dyn Fn() -> io::Result<bool> + Send + Sync>;
+
 ///Describes Clipboard handler
 pub trait ClipboardHandler {
     ///Callback to call on clipboard change.
@@ -54,7 +57,8 @@ pub trait ClipboardHandler {
 
     ///Called when a backend reports that the regular clipboard was cleared during monitoring.
     ///Handlers that do not distinguish clears receive a normal change notification.
-    fn on_clipboard_cleared(&mut self) -> CallbackResult {
+    ///A consumer that processes notifications later can recheck the originating clipboard.
+    fn on_clipboard_cleared(&mut self, _still_empty: ClipboardEmptyCheck) -> CallbackResult {
         self.on_clipboard_change()
     }
 
@@ -135,7 +139,7 @@ mod tests {
             }
         }
         assert!(matches!(
-            Handler.on_clipboard_cleared(),
+            Handler.on_clipboard_cleared(std::sync::Arc::new(|| Ok(true))),
             CallbackResult::Stop
         ));
     }

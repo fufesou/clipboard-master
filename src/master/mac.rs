@@ -24,6 +24,19 @@ fn pasteboard_is_empty(pasteboard: &Object) -> io::Result<bool> {
     })
 }
 
+fn general_pasteboard_is_empty() -> io::Result<bool> {
+    use objc::{msg_send, rc::autoreleasepool, sel, sel_impl};
+
+    autoreleasepool(|| {
+        let cls = Class::get("NSPasteboard")
+            .ok_or_else(|| io::Error::other("NSPasteboard unavailable"))?;
+        let board: *mut Object = unsafe { msg_send![cls, generalPasteboard] };
+        let board = unsafe { board.as_ref() }
+            .ok_or_else(|| io::Error::other("No general pasteboard"))?;
+        pasteboard_is_empty(board)
+    })
+}
+
 #[cfg(test)]
 #[test]
 fn clearing_a_private_pasteboard_removes_its_custom_format() {
@@ -42,6 +55,24 @@ fn clearing_a_private_pasteboard_removes_its_custom_format() {
         assert!(pasteboard_is_empty(board).unwrap());
         let _: () = msg_send![board, releaseGlobally];
     });
+}
+
+#[cfg(test)]
+#[test]
+fn unreadable_change_keeps_monitoring_the_next_copy() {
+    struct Changes(usize);
+    impl ClipboardHandler for Changes {
+        fn on_clipboard_change(&mut self) -> CallbackResult {
+            self.0 += 1;
+            CallbackResult::Next
+        }
+    }
+    let mut master = Master::new(Changes(0)).unwrap();
+    let failed = Err(io::Error::new(io::ErrorKind::Other, "items unavailable"));
+    assert!(matches!(master.notify_change(failed), CallbackResult::Next));
+    let count = master.handler.0;
+    assert!(matches!(master.notify_change(Ok(false)), CallbackResult::Next));
+    assert_eq!(master.handler.0, count + 1);
 }
 
 ///Shutdown channel
@@ -72,6 +103,19 @@ pub struct Master<H> {
 }
 
 impl<H: ClipboardHandler> Master<H> {
+    fn notify_change(&mut self, empty: io::Result<bool>) -> CallbackResult {
+        match empty {
+            Ok(true) => self.handler
+                .on_clipboard_cleared(std::sync::Arc::new(general_pasteboard_is_empty)),
+            Ok(false) => self.handler.on_clipboard_change(),
+            Err(error) => {
+                // A failed item read only affects this change. The change counter still works.
+                eprintln!("Unable to classify pasteboard change: {error}");
+                self.handler.on_clipboard_change()
+            }
+        }
+    }
+
     #[inline(always)]
     ///Creates new instance.
     pub fn new(handler: H) -> io::Result<Self> {
@@ -125,11 +169,7 @@ impl<H: ClipboardHandler> Master<H> {
 
             prev_count = count;
 
-            let callback = match pasteboard_is_empty(&pasteboard) {
-                Ok(true) => self.handler.on_clipboard_cleared(),
-                Ok(false) => self.handler.on_clipboard_change(),
-                Err(error) => self.handler.on_clipboard_error(error),
-            };
+            let callback = self.notify_change(pasteboard_is_empty(&pasteboard));
             match callback {
                 CallbackResult::Next => (),
                 CallbackResult::Stop => break,

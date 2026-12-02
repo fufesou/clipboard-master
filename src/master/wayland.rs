@@ -68,6 +68,20 @@ pub(crate) struct WlClipboardListener {
 }
 
 impl WlClipboardListener {
+    pub(crate) fn empty_check(&self) -> crate::ClipboardEmptyCheck {
+        use wl_clipboard_rs::paste::{get_mime_types, ClipboardType, Error, Seat};
+
+        let name = self.seat_name.clone();
+        Arc::new(move || {
+            let seat = name.as_deref().map(Seat::Specific).unwrap_or(Seat::Unspecified);
+            match get_mime_types(ClipboardType::Regular, seat) {
+                Ok(_) => Ok(false),
+                Err(Error::ClipboardEmpty) => Ok(true),
+                Err(error) => Err(io::Error::other(error)),
+            }
+        })
+    }
+
     pub(crate) fn init(exit_flag: Arc<AtomicBool>) -> Result<Self, io::Error> {
         let conn = Connection::connect_to_env().map_err(|_| {
             io::Error::new(
