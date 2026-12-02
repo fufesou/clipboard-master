@@ -8,6 +8,8 @@ use std::{
 use objc::runtime::{Object, Class};
 use objc_id::Id;
 
+mod poll;
+
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {}
 
@@ -223,24 +225,20 @@ impl<H: ClipboardHandler> Master<H> {
 
         let pasteboard: Id<Object> = unsafe { Id::from_ptr(pasteboard) };
 
-        let mut prev_count = unsafe { msg_send![pasteboard, changeCount] };
+        let mut state = poll::PasteboardState::new(&pasteboard);
         let mut result = Ok(());
 
         loop {
-            let count: isize = unsafe { msg_send![pasteboard, changeCount] };
-
-            if count == prev_count {
+            let Some(empty) = state.poll(&pasteboard) else {
                 match self.recv.recv_timeout(self.handler.sleep_interval()) {
                     Ok(()) => break,
                     //timeout
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-            }
+            };
 
-            prev_count = count;
-
-            let callback = self.notify_change(pasteboard_is_empty(&pasteboard));
+            let callback = self.notify_change(empty);
             match callback {
                 CallbackResult::Next => (),
                 CallbackResult::Stop => break,
