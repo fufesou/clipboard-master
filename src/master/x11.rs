@@ -160,12 +160,20 @@ impl<H: ClipboardHandler> Master<H> {
 
             'poll: loop {
                 match clipboard.getter.connection.poll_for_event_with_sequence() {
-                    Ok(Some((_, seq))) if seq >= sequence_number => {
-                        match self.handler.on_clipboard_change() {
+                    Ok(Some((event, seq))) if seq >= sequence_number => {
+                        let callback = match event {
+                            x11rb::protocol::Event::XfixesSelectionNotify(notify)
+                                if notify.selection == selection && notify.owner == x11rb::NONE =>
+                            {
+                                self.handler.on_clipboard_cleared()
+                            }
+                            _ => self.handler.on_clipboard_change(),
+                        };
+                        match callback {
                             CallbackResult::Next => break 'poll,
                             CallbackResult::Stop => break 'main,
                             CallbackResult::StopWithError(error) => {
-                                result =  Err(error);
+                                result = Err(error);
                                 break 'main;
                             }
                         }
@@ -262,7 +270,7 @@ impl<H: ClipboardHandler> Master<H> {
         });
 
         let mut result = Ok(());
-        use super::wayland::WlClipboardListener;
+        use super::wayland::{SelectionChange, WlClipboardListener};
         match WlClipboardListener::init(exit_flag.clone()) {
             Ok(listener) => {
                 self.handler.on_clipboard_ready();
@@ -270,8 +278,8 @@ impl<H: ClipboardHandler> Master<H> {
                     if exit_flag.load(std::sync::atomic::Ordering::Relaxed) {
                         break;
                     }
-                    let is_initial = match context {
-                        Ok(context) => context.is_initial,
+                    let selection = match context {
+                        Ok(context) => context.selection,
                         Err(error) => {
                             let error = io::Error::new(
                                 io::ErrorKind::Other,
@@ -290,10 +298,10 @@ impl<H: ClipboardHandler> Master<H> {
                             }
                         }
                     };
-                    let callback_result = if is_initial {
-                        self.handler.on_clipboard_initial_selection()
-                    } else {
-                        self.handler.on_clipboard_change()
+                    let callback_result = match selection {
+                        SelectionChange::Initial => self.handler.on_clipboard_initial_selection(),
+                        SelectionChange::Changed => self.handler.on_clipboard_change(),
+                        SelectionChange::Cleared => self.handler.on_clipboard_cleared(),
                     };
                     match callback_result {
                         CallbackResult::StopWithError(error) => {

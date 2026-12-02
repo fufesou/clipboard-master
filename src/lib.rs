@@ -52,6 +52,12 @@ pub trait ClipboardHandler {
     ///Callback to call on clipboard change.
     fn on_clipboard_change(&mut self) -> CallbackResult;
 
+    ///Called when a backend reports that the regular clipboard was cleared during monitoring.
+    ///Handlers that do not distinguish clears receive a normal change notification.
+    fn on_clipboard_cleared(&mut self) -> CallbackResult {
+        self.on_clipboard_change()
+    }
+
     ///Called once after the X11 or Wayland backend subscribes to clipboard changes,
     ///even when the clipboard is empty, and before the first change callback.
     ///Other backends do not emit this notification.
@@ -61,7 +67,7 @@ pub trait ClipboardHandler {
     ///Defaults to a normal change notification for backwards compatibility.
     ///This callback is not guaranteed on startup and is not a readiness signal.
     ///An empty initial selection produces no callback. An initial selection batched
-    ///with a later change is reported through `on_clipboard_change()` instead.
+    ///with a later change is reported through the corresponding live callback.
     fn on_clipboard_initial_selection(&mut self) -> CallbackResult {
         self.on_clipboard_change()
     }
@@ -118,5 +124,19 @@ mod tests {
             CallbackResult::Stop
         ));
         assert!(handler.called);
+    }
+
+    #[test]
+    fn clipboard_clear_notifies_existing_handlers() {
+        struct Handler;
+        impl ClipboardHandler for Handler {
+            fn on_clipboard_change(&mut self) -> CallbackResult {
+                CallbackResult::Stop
+            }
+        }
+        assert!(matches!(
+            Handler.on_clipboard_cleared(),
+            CallbackResult::Stop
+        ));
     }
 }
