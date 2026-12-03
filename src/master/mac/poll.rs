@@ -14,7 +14,11 @@ impl PasteboardState {
         Self::Observed(unsafe { msg_send![pasteboard, changeCount] })
     }
 
-    pub(super) fn poll(&mut self, pasteboard: &Object) -> Option<io::Result<bool>> {
+    pub(super) fn poll(
+        &mut self,
+        pasteboard: &Object,
+        on_clear_pending: impl FnOnce(),
+    ) -> Option<io::Result<bool>> {
         let count: isize = unsafe { msg_send![pasteboard, changeCount] };
         if *self == Self::Observed(count) {
             return None;
@@ -28,6 +32,7 @@ impl PasteboardState {
             }
             Ok(true) => {
                 *self = Self::PendingClear(count);
+                on_clear_pending();
                 None
             }
             result => {
@@ -48,12 +53,19 @@ fn local_copy_is_reported_even_when_publication_keeps_the_change_count() {
         sel, sel_impl,
     };
     use objc_foundation::{INSString, NSString};
+    use std::cell::Cell;
 
     autoreleasepool(|| unsafe {
         let board: *mut Object = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
         let board = board.as_ref().unwrap();
         let mut state = PasteboardState::new(board);
-        let mut next = || state.poll(board).transpose().unwrap();
+        let snapshot_current = Cell::new(true);
+        let mut next = || {
+            state
+                .poll(board, || snapshot_current.set(false))
+                .transpose()
+                .unwrap()
+        };
         let clear = || {
             let _: isize = msg_send![board, clearContents];
         };
@@ -66,6 +78,10 @@ fn local_copy_is_reported_even_when_publication_keeps_the_change_count() {
 
         clear();
         assert_eq!(next(), None);
+        assert!(
+            !snapshot_current.get(),
+            "a queued snapshot survived the first empty poll"
+        );
         publish();
         assert_eq!(next(), Some(false));
 

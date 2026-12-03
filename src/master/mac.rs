@@ -229,7 +229,8 @@ impl<H: ClipboardHandler> Master<H> {
         let mut result = Ok(());
 
         loop {
-            let Some(empty) = state.poll(&pasteboard) else {
+            let Some(empty) = state.poll(&pasteboard, || self.handler.on_clipboard_clear_pending())
+            else {
                 match self.recv.recv_timeout(self.handler.sleep_interval()) {
                     Ok(()) => break,
                     //timeout

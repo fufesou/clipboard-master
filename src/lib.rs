@@ -55,6 +55,10 @@ pub trait ClipboardHandler {
     ///Callback to call on clipboard change.
     fn on_clipboard_change(&mut self) -> CallbackResult;
 
+    /// Called on the first empty macOS pasteboard sample so consumers can invalidate snapshots
+    /// while waiting for a confirmed clear or a completed copy.
+    fn on_clipboard_clear_pending(&mut self) {}
+
     ///Called when a backend reports that the regular clipboard was cleared during monitoring.
     ///Handlers that do not distinguish clears receive a normal change notification.
     ///A consumer that processes notifications later can recheck the originating clipboard.
